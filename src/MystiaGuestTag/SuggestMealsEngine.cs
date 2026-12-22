@@ -165,8 +165,10 @@ namespace MystiaGuestTag
                 return false;
             }
 
-            var foodOrder = orderKnown && orderFoodTag >= 0 ? orderFoodTag : -1;
-            var beverageOrder = orderKnown && orderBeverageTag >= 0 ? orderBeverageTag : -1;
+            // orderKnown 时点单标签可能是负数且是真实要求（-3 昂贵、-2 实惠、-1 大份/无酒精）；
+            // 只有未知点单才用 -1 作为无单哨兵，不能把负数要求替换成 -1。
+            var foodOrder = orderKnown ? orderFoodTag : -1;
+            var beverageOrder = orderKnown ? orderBeverageTag : -1;
 
             // ── 2) 背包与酒水 ───────────────────────────────────────────────
             var unlocked = new HashSet<int>();
@@ -616,8 +618,8 @@ namespace MystiaGuestTag
             }
 
             var why = new List<string>(7);
-            var hasFoodOrder = foodOrder >= 0;
-            var hasBeverageOrder = beverageOrder >= 0;
+            var hasFoodOrder = orderKnown;
+            var hasBeverageOrder = orderKnown;
             if (droppedBubble > 0) why.Add($"点单/气泡条件不满足 {droppedBubble} 组");
             if (droppedBudget > 0) why.Add($"超预算 {droppedBudget} 组");
             if (droppedCap > 0) why.Add($"确定性上限不足 4 分 {droppedCap} 组");
