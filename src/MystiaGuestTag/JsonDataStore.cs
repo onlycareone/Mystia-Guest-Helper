@@ -367,7 +367,8 @@ namespace MystiaGuestTag
         /// 用途：游戏自己的 IsSpecialGuestMapped 只覆盖日间稀客，夜间点单客可能查不到，
         /// 这时用本地表兜底，避免把真稀客当成路人挡掉（莉格露就是这么消失过一次）。
         /// </summary>
-        internal static bool HasGuestId(int id) => id > 0 && GuestById.ContainsKey(id);
+        // 莉格露(Wriggle)的 Id=0 是合法记录；只按表里是否存在判断，不能按正数过滤。
+        internal static bool HasGuestId(int id) => GuestById.ContainsKey(id);
 
         /// <summary>先按游戏内 id 找（本机实测两套 id 一致），不行再按中文名找。</summary>
         internal static GuestDef? FindGuest(int gameId, string? displayName)

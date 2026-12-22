@@ -1160,7 +1160,8 @@ internal static class SpecialGuestTracking
     /// <summary>三条证据判断是不是稀客：游戏映射表、本地 69 人表、运行时喜好标签。</summary>
     private static bool IsSpecialGuestId(int id, SpecialGuest? guest)
     {
-        if (id <= 0) return false;
+        // 莉格露(Wriggle)在游戏数据里 Id=0，是合法稀客；负数才视为无效。
+        if (id < 0) return false;
 
         try
         {
