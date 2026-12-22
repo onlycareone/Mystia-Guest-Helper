@@ -1,4 +1,4 @@
-﻿using BepInEx.Configuration;
+using BepInEx.Configuration;
 
 namespace MystiaGuestTag;
 
@@ -29,6 +29,9 @@ internal static class GuestTagConfig
     /// <summary>手填厨具名单，例如 `煮锅 = 2; 油锅 = 1`。</summary>
     internal static ConfigEntry<string> CookwareOverride = null!;
     internal static ConfigEntry<float> BackgroundAlpha = null!;
+
+    /// <summary>面板背景/边框的整体不透明度（0=全透明，1=完全不透明）；文字永远不透明。</summary>
+    internal static ConfigEntry<float> PanelOpacity = null!;
     internal static ConfigEntry<int> BottomMargin = null!;
     internal static ConfigEntry<int> MaxWidth = null!;
 
@@ -53,6 +56,9 @@ internal static class GuestTagConfig
     internal static ConfigEntry<string> RecipePoolMode = null!;
 
     /// <summary>总开关（m07921）：false 时插件完全不干活，用来做 A/B 排查。</summary>
+    /// <summary>鼠标处透明洞的边长（像素）：挖大一点，游戏光标才不会只露一个点。</summary>
+    internal static ConfigEntry<int> CursorHole { get; private set; } = null!;
+
     internal static ConfigEntry<bool> Enabled = null!;
 
     /// <summary>是否输出调试日志（m07921）：默认关。关掉时连字符串都不会拼接。</summary>
@@ -110,6 +116,14 @@ internal static class GuestTagConfig
             0.7f,
             new ConfigDescription("黑色底框不透明度（0=全透明，1=纯黑）", new AcceptableValueRange<float>(0f, 1f)));
 
+        PanelOpacity = config.Bind(
+            "UI",
+            "PanelOpacity",
+            0.8f,
+            new ConfigDescription(
+                "面板整体不透明度（只作用于背景框和边框；文字始终 100% 不透明）",
+                new AcceptableValueRange<float>(0f, 1f)));
+
         BottomMargin = config.Bind(
             "UI",
             "BottomMargin",
@@ -141,10 +155,10 @@ internal static class GuestTagConfig
         MaxCombos = config.Bind(
             "Display",
             "MaxCombos",
-            3,
+            5,                                                              // m10968：默认值改成 5（用户要求），旧 cfg 不受影响
             new ConfigDescription(
-                "每位稀客显示几个套餐（一道菜 + 一杯酒）。游戏里稀客一般一道菜配一杯酒，所以上限只给到 3",
-                new AcceptableValueRange<int>(1, 3)));
+                "每位稀客显示几个套餐（一道菜 + 一杯酒）。默认 5，范围 1~5；面板上点「套餐 −/+」会实时改这一项",
+                new AcceptableValueRange<int>(1, 5)));
 
         ShowIngredients = config.Bind(
             "Display",
@@ -164,6 +178,13 @@ internal static class GuestTagConfig
             "RequireIngredients",
             true,
             "是否只推主料齐全的菜：true 时按背包食材库存过滤，缺主料的菜不进推荐池；库存读不到时自动跳过这道过滤");
+
+        CursorHole = config.Bind(
+            "UI",
+            "CursorHole",
+            30,
+            new ConfigDescription("鼠标处透明洞的边长（像素）：太小会让游戏光标只露出一点",
+                new AcceptableValueRange<int>(8, 80)));
 
         Enabled = config.Bind(
             "General",
@@ -230,6 +251,7 @@ internal static class GuestTagConfig
         {
             Plugin.Logger.LogWarning($"{Plugin.PluginName} 保存面板位置失败: {ex.Message}");
         }
+
     }
 
     /// <summary>有没有用户拖出来的坐标。</summary>
@@ -247,15 +269,110 @@ internal static class GuestTagConfig
             : OverlayCorner.MiddleLeft;
     }
 
+    // =====================================================================
+    // 配置自检（m10985）：启动打一次全量诊断；运行中每 5 秒核对「磁盘 vs 内存」，
+    // 一旦不一致就报 [警告] 配置文件被外部覆盖，避免再出现「我明明改成 5 结果又被写回 3」。
+    // =====================================================================
+
+    private static double _lastDiskCheck = -999.0;                         // 上次核对时间（秒）
+    private static string _lastMismatchSignature = string.Empty;           // 上次报警内容（同样的不一致只报一次）
+    private static System.DateTime _lastConfigWriteUtc = System.DateTime.MinValue; // 上次读到的 cfg 修改时间
+    private const double DiskCheckInterval = 5.0;                          // 每 5 秒只看一次修改时间，变了才读文件
+
+    /// <summary>启动时打印一次当前生效的配置，方便日后对照日志找「到底加载的是哪份值」。</summary>
+    internal static void LogStartupConfig()
+    {
+        try
+        {
+            Plugin.Logger.LogInfo(
+                $"[诊断] 成功加载配置：MaxCombos = {MaxCombos.Value}，MaxGuests = {MaxGuestsToDisplay.Value}，" +
+                $"FontSize = {FontSize.Value}，Corner = {Corner.Value}，Layout = {Layout.Value}，" +
+                $"RecipePoolMode = {RecipePoolMode.Value}，" +
+                $"CursorHole = {CursorHole.Value}，BottomMargin = {BottomMargin.Value}，PanelOpacity = {PanelOpacity.Value}");
+        }
+        catch (System.Exception ex)
+        {
+            Plugin.Logger.LogWarning($"[诊断] 打印配置失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 核对「内存里的值」与「硬盘 cfg 文件里的值」。不一致 = 有人（或运行中的旧进程）改过磁盘文件。
+    /// 只报警不覆盖，避免把玩家刚手改的值又抢回去。
+    /// </summary>
+    internal static void CheckExternalOverride(string stage)
+    {
+        try
+        {
+            var now = UnityEngine.Time.unscaledTime;
+            if (now - _lastDiskCheck < DiskCheckInterval) return;          // 节流
+            _lastDiskCheck = now;
+
+            var path = _file?.ConfigFilePath;
+            if (string.IsNullOrEmpty(path) || !System.IO.File.Exists(path)) return;
+
+            // 每 5 秒只做一次 stat；文件没改就绝不 ReadAllLines / 建字典。
+            // 旧版每 5 秒无脑读全文件，日志里对应一次约 4.5ms 的 OnGUI 慢帧。
+            var writeUtc = System.IO.File.GetLastWriteTimeUtc(path);
+            if (writeUtc == _lastConfigWriteUtc) return;
+            _lastConfigWriteUtc = writeUtc;
+
+            var disk = new System.Collections.Generic.Dictionary<string, string>(System.StringComparer.OrdinalIgnoreCase);
+            foreach (var line in System.IO.File.ReadAllLines(path))        // 逐行读（BepInEx 格式 key = value）
+            {
+                var trimmed = line.Trim();
+                if (trimmed.Length == 0 || trimmed[0] == '#') continue;
+                var eq = trimmed.IndexOf('=');
+                if (eq <= 0) continue;
+                var key = trimmed.Substring(0, eq).Trim();
+                var value = trimmed.Substring(eq + 1).Trim();
+                if (!disk.ContainsKey(key)) disk[key] = value;             // 只看第一次出现
+            }
+
+            var mem = new System.Collections.Generic.Dictionary<string, string>(System.StringComparer.OrdinalIgnoreCase)
+            {
+                ["MaxCombos"] = MaxCombos.Value.ToString(),
+                ["MaxGuestsToDisplay"] = MaxGuestsToDisplay.Value.ToString(),
+                ["FontSize"] = FontSize.Value.ToString(),
+                ["Corner"] = Corner.Value,
+                ["Layout"] = Layout.Value,
+                ["RecipePoolMode"] = RecipePoolMode.Value,
+                ["CursorHole"] = CursorHole.Value.ToString(),
+                ["BottomMargin"] = BottomMargin.Value.ToString(),
+            };
+
+            var diffs = new System.Collections.Generic.List<string>();
+            foreach (var pair in mem)
+            {
+                if (!disk.TryGetValue(pair.Key, out var diskValue)) continue; // 文件里没有这一项：不算篡改
+                if (!string.Equals(diskValue, pair.Value, System.StringComparison.OrdinalIgnoreCase))
+                {
+                    diffs.Add($"{pair.Key}：磁盘={diskValue} / 内存={pair.Value}");
+                }
+            }
+
+            if (diffs.Count == 0) { _lastMismatchSignature = string.Empty; return; }
+
+            var signature = string.Join("；", diffs);
+            if (signature == _lastMismatchSignature) return;               // 同样的不一致只报一次
+            _lastMismatchSignature = signature;
+            Plugin.Logger.LogWarning($"[警告] 配置文件被外部覆盖（{stage}）：{signature}。本次游戏内仍按内存值为准，改盘上的值请关掉游戏再改。");
+        }
+        catch (System.Exception ex)
+        {
+            Plugin.Logger.LogWarning($"[诊断] 核对配置失败：{ex.Message}");
+        }
+    }
+
     /// <summary>读配置里的上限，顺手夹到合法范围（玩家手改 cfg 写成 0 或 999 也不会崩）。</summary>
     /// <summary>
     /// 游戏内设置面板保存时调用：先改内存里的值（下一帧 UI 立刻按新值排版），再写回 cfg 文件。
     /// 任何异常都不往外抛，最多丢一次落盘。
     /// </summary>
-    internal static void ApplyDisplaySettings(int maxGuests, int combos)
+    internal static void ApplyDisplaySettings(int maxGuests, int combos, float? panelOpacity = null)
     {
         var clampedGuests = System.Math.Clamp(maxGuests, 1, 10);
-        var clampedCombos = System.Math.Clamp(combos, 1, 3);
+        var clampedCombos = System.Math.Clamp(combos, 1, 5);
 
         MaxGuestsToDisplay.Value = clampedGuests;
         MaxCombos.Value = clampedCombos;
@@ -263,6 +380,11 @@ internal static class GuestTagConfig
         // 老键继续同步：老版本的 cfg / 第三方工具还认这两个名字（v1.3.0 起它们只受「套餐」数控制）
         MaxRecipesPerGuest.Value = clampedCombos;
         MaxDrinksPerGuest.Value = clampedCombos;
+
+        if (panelOpacity.HasValue)
+        {
+            PanelOpacity.Value = System.Math.Clamp(panelOpacity.Value, 0f, 1f);
+        }
 
         try
         {
@@ -274,13 +396,27 @@ internal static class GuestTagConfig
         }
     }
 
+    /// <summary>滑条拖动时实时改内存值；save=true 时才落盘。</summary>
+    internal static void SetPanelOpacity(float value, bool save)
+    {
+        PanelOpacity.Value = System.Math.Clamp(value, 0f, 1f);
+        if (!save) return;
+
+        try
+        {
+            _file?.Save();
+        }
+        catch (System.Exception ex)
+        {
+            Plugin.Logger.LogWarning($"[GuestTag] 面板透明度写回 cfg 失败: {ex.Message}");
+        }
+    }
+
     /// <summary>套餐数（1~3）：一道菜 + 一杯酒算一个套餐。</summary>
 
-    internal static int GetCombos() => System.Math.Clamp(MaxCombos.Value, 1, 3);
+    internal static int GetCombos() => System.Math.Clamp(MaxCombos.Value, 1, 5);
 
     // 推荐器只关心「要几条」，套餐模式下菜品和酒水都按套餐数取
-    internal static int GetMaxRecipes() => GetCombos();
-
     internal static int GetMaxDrinks() => GetCombos();
 
     internal static int GetMaxGuests() => System.Math.Clamp(MaxGuestsToDisplay.Value, 1, 10);

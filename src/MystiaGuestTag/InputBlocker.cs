@@ -49,6 +49,7 @@ internal static class InputBlocker
 
     private static bool GetKeyDownPrefix(ref bool __result)
     {
+        if (SceneGate.IsDayScene()) return true;   // 白天物理闸：不读面板状态、不改按键
         if (AllowKeys || !MouseOverPanel) return true;
 
         __result = false;

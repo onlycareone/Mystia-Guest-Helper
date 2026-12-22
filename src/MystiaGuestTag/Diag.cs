@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using BepInEx.Logging;
 
@@ -27,6 +27,16 @@ internal static class Diag
     {
         if (!Verbose) return;                                                  // 没开：连委托都不调用
         Plugin.Logger.LogDebug(build());                                       // 开了：拼一次
+    }
+
+    /// <summary>
+    /// 毫秒级性能日志：只写 Info，且只在 Verbose 开启时拼字符串。
+    /// 计时必须用 Stopwatch.GetTimestamp()，不要用 DateTime。
+    /// </summary>
+    internal static void Perf(Func<string> build)
+    {
+        if (!Verbose) return;
+        Plugin.Logger.LogInfo("[Perf] " + build());
     }
 
     // ---------------- 轻量计时（用于抓“OnGUI 到底多贵”） ----------------

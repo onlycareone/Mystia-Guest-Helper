@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
@@ -396,12 +396,6 @@ namespace MystiaGuestTag
                 foreach (var el in arr.EnumerateArray()) yield return el;
             }
         }
-
-        internal static IngredientDef? FindIngredient(string name)
-        {
-            return IngredientByName.TryGetValue(name, out var def) ? def : null;
-        }
-
         private static IngredientCount[] IngredientCountsOf(JsonElement parent)
         {
             var list = new List<IngredientCount>();

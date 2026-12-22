@@ -4,18 +4,18 @@ using UnityEngine;
 namespace MystiaGuestTag;
 
 /// <summary>
-/// 游戏内设置面板：按 F9 唤出，用 GUILayout 画滑条，点「保存」立刻生效并写回 cfg。
+/// 游戏内设置面板：按 F8 唤出，用 GUILayout 画滑条，点「保存」立刻生效并写回 cfg。
 /// 风格沿用稀客面板的木质暗金：深棕底 + 米金边框 + 明黄标题。
 /// </summary>
 internal static class SettingsPanel
 {
     private const string HarmonyTag = "[GuestTag]";
 
-    private const KeyCode ToggleKey = KeyCode.F9;
+    private const KeyCode ToggleKey = KeyCode.F8;
 
     /// <summary>窗口尺寸——高度按控件数量算死，省得 GUILayout 自适应用法踩坑。</summary>
     private const float WindowWidth = 380f;
-    private const float WindowHeight = 268f;
+    private const float WindowHeight = 310f;
     private const float TitleHeight = 30f;
     private const float Pad = 14f;
 
@@ -26,6 +26,7 @@ internal static class SettingsPanel
     // 编辑中的草稿值：点保存才写进 cfg，点取消直接丢弃
     private static int _maxGuests = 3;
     private static int _maxCombos = 3;
+    private static float _panelOpacity = 0.8f;
 
     private static GUIStyle? _titleStyle;
     private static GUIStyle? _labelStyle;
@@ -72,6 +73,7 @@ internal static class SettingsPanel
         // 每次打开都从 cfg 读当前值，保证面板里看到的就是实际生效的
         _maxGuests = GuestTagConfig.GetMaxGuests();
         _maxCombos = GuestTagConfig.GetCombos();
+        _panelOpacity = Mathf.Clamp01(GuestTagConfig.PanelOpacity.Value);
         _open = true;
     }
 
@@ -85,14 +87,24 @@ internal static class SettingsPanel
 
             HandleDrag();
 
-            // 底：米金外框 + 深棕内芯，和稀客面板同一套配色
-            Fill(_rect, new Color(0.87f, 0.77f, 0.52f, 0.95f));
-            Fill(new Rect(_rect.x + 2f, _rect.y + 2f, _rect.width - 4f, _rect.height - 4f),
-                new Color(0.24f, 0.16f, 0.10f, 0.96f));
+            // 底板与主面板同一套“深棕半透明 + 米金细边”材质：
+            // 只降低背景/边框 alpha，文字样式始终是 100% 不透明。
+            var opacity = Mathf.Clamp01(GuestTagConfig.PanelOpacity.Value);
+            if (opacity > 0.001f)
+            {
+                // 米金外框（细边）
+                Fill(_rect, new Color(0.87f, 0.77f, 0.52f, 0.90f * opacity));
+                // 深棕内芯（约 0.8 alpha 的半透明材质）
+                Fill(new Rect(_rect.x + 2f, _rect.y + 2f, _rect.width - 4f, _rect.height - 4f),
+                    new Color(0.24f, 0.16f, 0.10f, 0.80f * opacity));
+
+                var titleBarBg = new Rect(_rect.x + 2f, _rect.y + 2f, _rect.width - 4f, TitleHeight - 2f);
+                Fill(titleBarBg, new Color(0.35f, 0.24f, 0.14f, 0.82f * opacity));
+                Fill(new Rect(titleBarBg.x, titleBarBg.yMax - 1f, titleBarBg.width, 1f),
+                    new Color(0.72f, 0.57f, 0.26f, 0.90f * opacity));
+            }
 
             var titleBar = new Rect(_rect.x + 2f, _rect.y + 2f, _rect.width - 4f, TitleHeight - 2f);
-            Fill(titleBar, new Color(0.35f, 0.24f, 0.14f, 0.98f));
-            Fill(new Rect(titleBar.x, titleBar.yMax - 1f, titleBar.width, 1f), new Color(0.72f, 0.57f, 0.26f, 0.9f));
 
             GUI.Label(new Rect(titleBar.x + 10f, titleBar.y + 4f, titleBar.width - 80f, TitleHeight - 6f),
                 "稀客助手 · 设置", _titleStyle);
@@ -112,7 +124,15 @@ internal static class SettingsPanel
 
             // 套餐模式：菜品+酒水合成「套餐」，上限 3（游戏里稀客一般一道菜配一杯酒）
             _maxGuests = Slider("最多显示稀客", _maxGuests, 1, 10);
-            _maxCombos = Slider("每人推荐套餐数", _maxCombos, 1, 3);
+            _maxCombos = Slider("每人推荐套餐数", _maxCombos, 1, 5);
+            var opacityBefore = _panelOpacity;
+            _panelOpacity = SliderPercent("面板不透明度（只影响底色/边框）", _panelOpacity);
+            if (!Mathf.Approximately(opacityBefore, _panelOpacity))
+            {
+                // 拖动时只改内存值，松手才落盘，避免每帧写 cfg。
+                var saveNow = Event.current != null && Event.current.type == EventType.MouseUp;
+                GuestTagConfig.SetPanelOpacity(_panelOpacity, saveNow);
+            }
 
             GUILayout.Space(12f);
             GUILayout.BeginHorizontal();
@@ -153,17 +173,28 @@ internal static class SettingsPanel
         return Mathf.Clamp(next, min, max);
     }
 
+    private static float SliderPercent(string label, float value)
+    {
+        GUILayout.BeginHorizontal();
+        GUILayout.Label(label, _labelStyle, GUILayout.Width(190f));
+        var next = GUILayout.HorizontalSlider(value, 0f, 1f, GUILayout.Height(20f));
+        GUILayout.Label(next.ToString("P0"), _valueStyle, GUILayout.Width(48f));
+        GUILayout.EndHorizontal();
+        GUILayout.Space(6f);
+        return Mathf.Clamp01(next);
+    }
+
     private static void Save()
     {
         try
         {
-            GuestTagConfig.ApplyDisplaySettings(_maxGuests, _maxCombos);
+            GuestTagConfig.ApplyDisplaySettings(_maxGuests, _maxCombos, _panelOpacity);
 
             // 推荐结果是按 stringId 缓存的，条数变了要立刻重算，不然要等 30 秒
             SetMatchRecommender.ClearCache();
 
             Plugin.Logger.LogInfo(
-                $"{HarmonyTag} 设置已保存：显示稀客 {_maxGuests} 位，每人推荐 {_maxCombos} 个套餐");
+                $"{HarmonyTag} 设置已保存：显示稀客 {_maxGuests} 位，每人推荐 {_maxCombos} 个套餐，面板不透明度 {_panelOpacity:P0}");
         }
         catch (Exception ex)
         {

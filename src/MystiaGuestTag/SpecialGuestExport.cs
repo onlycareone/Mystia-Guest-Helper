@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -81,6 +81,8 @@ internal static class SpecialGuestExport
 
     private static void OnDataLoaded()
     {
+        // 白天物理闸：数据加载补丁若在白天触发，不扫描、不分配、不写文件。
+        if (SceneGate.IsDayScene()) return;
         TryExportOnce();
     }
 
