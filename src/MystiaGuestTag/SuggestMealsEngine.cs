@@ -25,6 +25,8 @@ namespace MystiaGuestTag
 {
     internal static class SuggestMealsEngine
     {
+        private static int _tagPriorityErrorLogged;
+
         internal sealed class Meal
         {
             internal string FoodName = string.Empty;
@@ -456,7 +458,6 @@ namespace MystiaGuestTag
                         foreach (var tag in item.Tags)
                         {
                             var w = WeightOf(tag);
-                            if (w == 0) continue;
                             tagList.Add(tag);
                             gain += w;
                         }
@@ -517,6 +518,8 @@ namespace MystiaGuestTag
                     var activeTags = new HashSet<int>(baseTags);
                     foreach (var item in bestChosen) activeTags.UnionWith(item.Tags);
                     if (mains.Length + bestChosen.Count == 5) activeTags.Add(TagLargePartition);
+                    if (bestChosen.Count > 0 || mains.Length + bestChosen.Count == 5)
+                        activeTags = ResolveFoodTags(activeTags);
 
                     int foodRaw;
                     if (snapshot.Sparrow)
@@ -818,7 +821,6 @@ namespace MystiaGuestTag
                 foreach (var tag in item.Tags)
                 {
                     var w = WeightOf(tag);
-                    if (w == 0) continue;
                     tagList.Add(tag);
                     gain += w;
                 }
@@ -872,6 +874,8 @@ namespace MystiaGuestTag
             var activeTags = new HashSet<int>(baseTags);
             foreach (var item in bestChosen) activeTags.UnionWith(item.Tags);
             if (meta.Mains.Length + bestChosen.Count == 5) activeTags.Add(TagLargePartition);
+            if (bestChosen.Count > 0 || meta.Mains.Length + bestChosen.Count == 5)
+                activeTags = ResolveFoodTags(activeTags);
 
             var extraNames = NamesOf(bestChosen);
             foreach (var drink in drinks)
@@ -1150,6 +1154,8 @@ namespace MystiaGuestTag
             }
             var totalItems = meta.Mains.Length + chosen.Count;
             if (totalItems == 5) activeTags.Add(TagLargePartition);
+            if (chosen.Count > 0 || totalItems == 5)
+                activeTags = ResolveFoodTags(activeTags);
 
             var addedLiked = false;
             foreach (var tag in activeTags)
@@ -1236,6 +1242,37 @@ namespace MystiaGuestTag
             => value < min ? min : value > max ? max : value;
 
         /// <summary>
+        /// 游戏的 Sellable.get_Tags 在合并菜谱/加料标签后会调用
+        /// DataBaseCore.SolveTagPriority，被压制的标签不会出现在成品上。
+        /// 推荐评分必须走同一套标签优先级，否则会把已被压制的喜好标签也算分。
+        /// </summary>
+        private static HashSet<int> ResolveFoodTags(HashSet<int> rawTags)
+        {
+            if (rawTags.Count == 0) return new HashSet<int>();
+            try
+            {
+                var input = new Il2CppSystem.Collections.Generic.List<int>();
+                foreach (var tag in rawTags) input.Add(tag);
+                var enumerable = input.Cast<Il2CppSystem.Collections.Generic.IEnumerable<int>>();
+                var resolved = DataBaseCore.SolveTagPriority(enumerable, out _);
+                if (resolved == null) return new HashSet<int>(rawTags);
+                var result = new HashSet<int>();
+                foreach (var tag in resolved) result.Add(tag);
+                return result;
+            }
+            catch (Exception ex)
+            {
+                // API 不可用时保持原有集合，不因一次读取失败清空菜品标签。
+                if (_tagPriorityErrorLogged < 3)
+                {
+                    _tagPriorityErrorLogged++;
+                    Diag.DbgSb(() => "[GuestTag] SolveTagPriority 调用失败：" + ex.GetType().Name + ": " + ex.Message);
+                }
+                return new HashSet<int>(rawTags);
+            }
+        }
+
+        /// <summary>
         /// 在“标签集合等价组”上做最多 3 个加料的精确搜索。
         /// 目标与原逐组合枚举一致：在满足点单命中/预算前置条件的前提下，
         /// 取菜侧原始分最高；同分优先少加料。
@@ -1257,7 +1294,6 @@ namespace MystiaGuestTag
             out int bestRaw,
             out int states)
         {
-            _ = snapshot;
             List<IngredientInfo>? foundChosen = null;
             var foundRaw = int.MinValue;
             var stateCount = 0;
@@ -1268,7 +1304,13 @@ namespace MystiaGuestTag
             for (var i = 0; i <= count; i++) top[i] = new int[slots + 1];
             for (var i = count - 1; i >= 0; i--)
             {
-                var gain = groups[i].Gain;
+                // 优先级可能压制掉厌恶标签，因此用“正权标签之和”而非净增益做上界，
+                // 否则净增益为负的组实际可能因为压制厌恶标签而提高得分。
+                var gain = 0;
+                foreach (var weight in groups[i].TagWeights)
+                {
+                    if (weight > 0) gain += weight;
+                }
                 for (var r = 0; r <= slots; r++) top[i][r] = top[i + 1][r];
                 if (gain > 0)
                 {
@@ -1282,27 +1324,48 @@ namespace MystiaGuestTag
 
             var tagCounts = new Dictionary<int, int>();
             var chosen = new List<IngredientInfo>(Math.Max(0, slots));
-            var currentDelta = 0;
+            var currentRaw = int.MinValue;
+            var currentHateCount = 0;
 
             void Evaluate(int selected)
             {
                 stateCount++;
                 var total = mainsCount + selected;
-                var delta = currentDelta;
-                if (total == 5 && !largeInBase && !tagCounts.ContainsKey(TagLargePartition))
-                {
-                    delta += largeWeight;
-                }
+                var activeTags = new HashSet<int>(baseTags);
+                foreach (var tag in tagCounts.Keys) activeTags.Add(tag);
+                if (total == 5) activeTags.Add(TagLargePartition);
 
-                if (!sparrow && requireMatch)
+                int raw;
+                bool matched;
+                if (activeTags.SetEquals(baseTags))
                 {
-                    var matched = baseMatch ||
-                                  tagCounts.ContainsKey(foodOrder) ||
-                                  (total == 5 && foodOrder == TagLargePartition);
-                    if (!matched) return;
+                    raw = baseRaw;
+                    matched = baseMatch;
                 }
+                else
+                {
+                    var resolvedTags = ResolveFoodTags(activeTags);
+                    if (sparrow)
+                    {
+                        raw = SpellCardJudge.ScoreSparrowFood(snapshot, resolvedTags);
+                        matched = false;
+                    }
+                    else
+                    {
+                        raw = SpellCardJudge.ScoreBaseFood(snapshot, resolvedTags, foodOrder, out matched);
+                    }
+                }
+                currentRaw = raw;
+                var activeHates = 0;
+                foreach (var tag in activeTags)
+                {
+                    if (!sparrow && tag == foodOrder) continue;
+                    if (!snapshot.LikeFoodTags.Contains(tag) && snapshot.HateFoodTags.Contains(tag))
+                        activeHates++;
+                }
+                currentHateCount = activeHates;
 
-                var raw = baseRaw + delta;
+                if (!sparrow && requireMatch && !matched) return;
                 if (raw > foundRaw ||
                     (raw == foundRaw && (foundChosen == null || chosen.Count < foundChosen.Count)))
                 {
@@ -1323,7 +1386,6 @@ namespace MystiaGuestTag
                     else
                     {
                         tagCounts[tag] = 1;
-                        currentDelta += group.TagWeights[k];
                     }
                 }
             }
@@ -1337,7 +1399,6 @@ namespace MystiaGuestTag
                     if (n <= 0)
                     {
                         tagCounts.Remove(tag);
-                        currentDelta -= group.TagWeights[k];
                     }
                     else
                     {
@@ -1353,21 +1414,24 @@ namespace MystiaGuestTag
                 var remaining = slots - selected;
                 if (remaining <= 0) return;
 
-                var upper = currentDelta + top[start][remaining];
-                var need = 5 - (mainsCount + selected);
-                if (need > 0 && need <= remaining &&
-                    !largeInBase && !tagCounts.ContainsKey(TagLargePartition) &&
-                    largeWeight > 0)
+                // 加料只可能增加标签；SolveTagPriority 的压制只会让标签变少。
+                // 除了剩余组可能带来的正权，当前成品上已有、且将来可能被压制的厌恶标签
+                // 也最多能各追回 1 分，同样必须计入上界。
+                var upper = currentRaw + currentHateCount + top[start][remaining];
+                var totalNow = mainsCount + selected;
+                if (totalNow < 5 && totalNow + remaining >= 5 &&
+                    !baseTags.Contains(TagLargePartition) &&
+                    !tagCounts.ContainsKey(TagLargePartition) && largeWeight > 0)
                 {
                     upper += largeWeight;
                 }
+                _ = largeInBase;
 
                 if (foundRaw != int.MinValue)
                 {
-                    var boundRaw = baseRaw + upper;
                     // 同分且未来只可能用不少于现有最佳方案的加料数时，才可安全剪掉。
-                    if (boundRaw < foundRaw ||
-                        (boundRaw == foundRaw && (foundChosen == null || selected + 1 >= foundChosen.Count)))
+                    if (upper < foundRaw ||
+                        (upper == foundRaw && (foundChosen == null || selected + 1 >= foundChosen.Count)))
                     {
                         return;
                     }
