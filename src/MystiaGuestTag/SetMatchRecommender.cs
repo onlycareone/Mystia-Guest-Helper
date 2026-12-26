@@ -412,7 +412,7 @@ namespace MystiaGuestTag
             try
             {
                 ready = SuggestMealsEngine.TryRecommend(guest, controller, snapshot, budget, requestFoodTag, requestBeverageTag, orderKnown,
-                    out meals, out reason, out highestScore, out highestCap);
+                    out meals, out reason, out highestScore, out highestCap, allowDishOnly: true);
             }
             catch (Exception e)
             {
@@ -432,7 +432,7 @@ namespace MystiaGuestTag
             // 1) 最终分 < 4 的组合一律不进入 UI（引擎已丢弃，这里再做防御）。
             // 2) 严禁为了凑数恢复 3/2 分兜底；无 4 分就显示 [无可用完美套餐]。
             // ═══════════════════════════════════════════════════════════════════
-            meals.RemoveAll(m => m.Rating < 4);
+            meals.RemoveAll(m => !m.DishOnly && m.Rating < 4);
 
             // 预算硬门槛：喝不起的组合直接不显示，也不参与排序/推荐。
             // 用户 m06783：超预算 = 无法开符卡，不能靠“显示单价”糊弄过去。
@@ -492,10 +492,13 @@ namespace MystiaGuestTag
             // 剧情对决角色：把专属菜顶到显示第一位。只重排，不改评分/不过滤。
             ApplyStoryPriority(guest, meals);
 
+            var dishOnly = meals[0].DishOnly;
             var fallback = !meals[0].Perfect;
-            var label = fallback
-                ? (reason.Contains("单边点单") ? "非完美兜底·单边点单" : "非完美兜底")
-                : "完美套餐";
+            var label = dishOnly
+                ? "无匹配酒·仅推荐菜"
+                : fallback
+                    ? (reason.Contains("单边点单") ? "非完美兜底·单边点单" : "非完美兜底")
+                    : "完美套餐";
             var count = Math.Min(take, meals.Count);
             var highlightSet = new HashSet<string>(StringComparer.Ordinal);
             for (var i = 0; i < meals.Count; i++)
@@ -519,8 +522,15 @@ namespace MystiaGuestTag
                 drinks[i] = FormatDrink(meals[i]);
             }
 
+            if (dishOnly)
+            {
+                // 酒水端不显示假匹配；保留一个红色提示行，说明为什么没有酒。
+                drinks = new[] { "无符合点单的酒水（仅推荐菜）" };
+            }
+
             food = RecommendationResult.With(foods, label);
-            beverage = RecommendationResult.With(drinks, label);
+            var beverageLabel = dishOnly ? "无匹配酒" : label;
+            beverage = RecommendationResult.With(drinks, beverageLabel);
 
             var specialModified = false;
             foreach (var meal in meals)
@@ -537,11 +547,11 @@ namespace MystiaGuestTag
                 FoodLabel = label,
                 Drinks = drinks,
                 HighlightDrinks = highlightDrinks,
-                Label = label,
+                Label = beverageLabel,
                 SpecialModified = specialModified,
             };
 
-            LogOnce(displayName, meals.Count, fallback ? "非完美兜底" : "完美套餐", reason);
+            LogOnce(displayName, meals.Count, dishOnly ? "无配酒·仅推荐菜" : fallback ? "非完美兜底" : "完美套餐", reason);
         }
 
         // 6 参兼容旧调用：没有点单标签时只能等点单，不能凭空算分。
@@ -589,7 +599,7 @@ namespace MystiaGuestTag
             var text = $"{meal.FoodName} (¥{meal.FoodPrice})";
 
             // 预算已硬过滤，能走到这里的套餐合计一定 <= 预算；只显示合计，不显示警告。
-            text += $" [合计: ¥{meal.Total}]";
+            text += meal.DishOnly ? $" [菜价: ¥{meal.FoodPrice}]" : $" [合计: ¥{meal.Total}]";
 
             if (!string.IsNullOrWhiteSpace(meal.Cooker))
             {
@@ -606,9 +616,11 @@ namespace MystiaGuestTag
                 text += " [加料: " + string.Join("、", meal.Extra) + "]";
             }
 
-            text += meal.Perfect
-                ? " ▶完美·符卡"
-                : $" ▶满意(上限{meal.Cap}分)";
+            text += meal.DishOnly
+                ? " ▶仅推荐菜（无合适配酒）"
+                : meal.Perfect
+                    ? " ▶完美·符卡"
+                    : $" ▶满意(上限{meal.Cap}分)";
             if (meal.NoExtra)
             {
                 text += " [无需加料]";

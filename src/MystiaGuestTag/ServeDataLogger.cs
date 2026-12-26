@@ -623,6 +623,7 @@ internal static class ServeDataLogger
                 line.Append("\"rating\":").Append(meal.Rating).Append(',');
                 line.Append("\"cap\":").Append(meal.Cap).Append(',');
                 line.Append("\"perfect\":").Append(meal.Perfect ? "true" : "false").Append(',');
+                line.Append("\"dishOnly\":").Append(meal.DishOnly ? "true" : "false").Append(',');
                 line.Append("\"foodRaw\":").Append(meal.FoodRaw).Append(',');
                 line.Append("\"drinkRaw\":").Append(meal.DrinkRaw).Append(',');
                 line.Append("\"total\":").Append(meal.Total);

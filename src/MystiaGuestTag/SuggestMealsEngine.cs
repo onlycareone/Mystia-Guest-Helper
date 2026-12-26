@@ -45,6 +45,9 @@ namespace MystiaGuestTag
 
             internal bool Perfect;
 
+            /// <summary>没有符合点单的酒水时，只给出菜+加料建议；不冒充完美套餐。</summary>
+            internal bool DishOnly;
+
             /// <summary>保留字段；枚举不预测 GetFinalEval，恒为 false。</summary>
             internal bool SpecialModified;
 
@@ -111,7 +114,8 @@ namespace MystiaGuestTag
             out List<Meal> meals,
             out string reason,
             out int highestScore,
-            out int highestCap)
+            out int highestCap,
+            bool allowDishOnly = false)
         {
             // 白天大地图硬休眠：不读运行时表、不建集合、不枚举任何菜谱。
             if (SceneGate.IsDayScene())
@@ -152,7 +156,7 @@ namespace MystiaGuestTag
             if (unlockedTable == null || unlockedTable.Count == 0 ||
                 recipeTable == null || recipeTable.Count == 0 ||
                 stockTable == null || stockTable.Count == 0 ||
-                drinkTable == null || drinkTable.Count == 0)
+                drinkTable == null)
             {
                 reason = "运行时菜谱/库存/酒水尚未加载";
                 return false;
@@ -180,7 +184,7 @@ namespace MystiaGuestTag
             var ingredients = BuildIngredients(stockTable);
             var drinks = BuildBeverages(drinkTable);
 
-            if (ingredients.Count == 0 || drinks.Count == 0)
+            if (ingredients.Count == 0 || (drinks.Count == 0 && !allowDishOnly))
             {
                 perfPrep = Stopwatch.GetTimestamp() - perfT;
                 reason = "背包食材或酒水为空";
@@ -225,12 +229,17 @@ namespace MystiaGuestTag
             });
             perfPrep = Stopwatch.GetTimestamp() - perfT;
 
+            var dishOnly = allowDishOnly && allDrinks.Count == 0;
             if (eligibleDrinks.Count == 0 && snapshot.EggRule != SpellCardJudge.EasterEggRule.Force4)
             {
-                reason = snapshot.Sparrow
-                    ? "背包没有可用的酒水"
-                    : "背包没有命中酒水点单的酒水（基础分双命中才可能 4 分）";
-                return false;
+                if (!allowDishOnly)
+                {
+                    reason = snapshot.Sparrow
+                        ? "背包没有可用的酒水"
+                        : "背包没有命中酒水点单的酒水（基础分双命中才可能 4 分）";
+                    return false;
+                }
+                dishOnly = true;
             }
             if (maxDrinkRaw == int.MinValue) maxDrinkRaw = 0;
 
@@ -296,7 +305,7 @@ namespace MystiaGuestTag
                     var isForce4Dish = snapshot.EggRule == SpellCardJudge.EasterEggRule.Force4 &&
                                        meta.FoodId == snapshot.EggFoodId;
                     var drinkChoices = isForce4Dish ? allDrinks : eligibleDrinks;
-                    if (drinkChoices.Count == 0)
+                    if (drinkChoices.Count == 0 && !dishOnly)
                     {
                         skippedByPrice++;
                         continue;
@@ -304,23 +313,26 @@ namespace MystiaGuestTag
 
                     // 价格剪枝：drinkChoices 已按售价降序；所有入库套餐都是 4 分，
                     // topMeals 满 8 道不同菜后，总价严格低于当前最差的一条不可能再进榜。
-                    var maxDrinkPrice = drinkChoices[0].Price;
-                    if (budget > 0)
+                    if (!dishOnly)
                     {
-                        var affordable = budget - foodPrice;
-                        if (affordable < 0 ||
-                            foodPrice + drinkChoices[drinkChoices.Count - 1].Price > budget)
+                        var maxDrinkPrice = drinkChoices[0].Price;
+                        if (budget > 0)
+                        {
+                            var affordable = budget - foodPrice;
+                            if (affordable < 0 ||
+                                foodPrice + drinkChoices[drinkChoices.Count - 1].Price > budget)
+                            {
+                                skippedByPrice++;
+                                continue;
+                            }
+                            if (affordable < maxDrinkPrice) maxDrinkPrice = affordable;
+                        }
+                        if (topMeals.Count >= MaxMealsKept &&
+                            foodPrice + maxDrinkPrice < topMeals[topMeals.Count - 1].Total)
                         {
                             skippedByPrice++;
                             continue;
                         }
-                        if (affordable < maxDrinkPrice) maxDrinkPrice = affordable;
-                    }
-                    if (topMeals.Count >= MaxMealsKept &&
-                        foodPrice + maxDrinkPrice < topMeals[topMeals.Count - 1].Total)
-                    {
-                        skippedByPrice++;
-                        continue;
                     }
 
                     var baseTags = new HashSet<int>(meta.Tags);
@@ -330,7 +342,7 @@ namespace MystiaGuestTag
 
                     // 强制 4 分彩蛋菜（Marisa/Remilia）：不需要枚举任何加料，
                     // 直接取预算内最高价酒即可；加料只影响标签，不影响最终 4 分。
-                    if (isForce4Dish)
+                    if (isForce4Dish && !dishOnly)
                     {
                         evaluatedFoods++;
                         bestCap = SpellCardJudge.SpecialMax;
@@ -538,6 +550,39 @@ namespace MystiaGuestTag
                         }
                     }
 
+                    if (dishOnly)
+                    {
+                        // 酒水端无法命中时，菜+加料仍按真实成品标签给建议；只计菜价，
+                        // 不把没有合适配酒的组合标成完美/4分/符卡。
+                        var foodSide = Clamp(foodRaw, 0, 3);
+                        if (foodSide > bestScore) bestScore = foodSide;
+                        bestCap = 3;
+                        evaluatedPairs++;
+                        var dishOnlyMeal = new Meal
+                        {
+                            FoodName = foodName!,
+                            FoodPrice = foodPrice,
+                            Cooker = cooker == Cooker.CookerType.Empty
+                                ? string.Empty
+                                : CookwareFilter.DisplayName(cooker),
+                            Main = mainNames.ToArray(),
+                            Extra = NamesOf(bestChosen),
+                            DrinkName = string.Empty,
+                            DrinkPrice = 0,
+                            Rating = foodSide,
+                            Cap = 3,
+                            Perfect = false,
+                            DishOnly = true,
+                            SpecialModified = false,
+                            NoExtra = bestChosen.Count == 0,
+                            FoodRaw = foodRaw,
+                            DrinkRaw = 0,
+                        };
+                        KeepTop(topMeals, dishOnlyMeal, MaxMealsKept, ComparePerfect);
+                        perfSearch += Stopwatch.GetTimestamp() - perfSearchStart;
+                        continue;
+                    }
+
                     // 诊断用：用本菜组合 + 最高酒侧分估算理论上限（不预测 Buff，但套彩蛋）。
                     var bestRating = snapshot.Sparrow
                         ? Clamp(foodRaw + maxDrinkRaw, 0, 4)
@@ -631,6 +676,7 @@ namespace MystiaGuestTag
             if (skippedCooker > 0) why.Add($"缺厨具 {skippedCooker} 道");
             if (skippedNoCandidate > 0) why.Add($"无可枚举加料 {skippedNoCandidate} 道");
             if (skippedUnlocked > 0) why.Add($"未解锁 {skippedUnlocked} 道");
+            if (dishOnly) why.Insert(0, "没有符合点单的酒水，仅推荐菜（不保证完美符卡）");
             if (why.Count == 0)
                 why.Add(evaluatedPairs == 0 ? "没有满足 4 分的组合" : "已枚举全部确定性组合");
 
@@ -651,7 +697,10 @@ namespace MystiaGuestTag
                     foreach (var m in meals)
                     {
                         var extra = m.Extra.Length == 0 ? "无加料" : string.Join("+", m.Extra);
-                        lines.Add($"{m.FoodName}[{extra}] 菜分{m.FoodRaw} × {m.DrinkName} 酒分{m.DrinkRaw} = {m.Rating}");
+                        var drinkPart = m.DishOnly
+                            ? "无合适配酒"
+                            : $"{m.DrinkName} 酒分{m.DrinkRaw}";
+                        lines.Add($"{m.FoodName}[{extra}] 菜分{m.FoodRaw} × {drinkPart} = {m.Rating}");
                     }
                     Plugin.Logger.LogInfo(
                         $"[GuestTag] 推荐评分明细：客人#{snapshot.GuestId} 菜点={foodOrder} 酒点={beverageOrder} " +
